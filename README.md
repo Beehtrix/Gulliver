@@ -54,6 +54,8 @@ An open-source MCP server and CLI that gives AI agents a dress rehearsal for SQL
 > Gulliver does the same with your data: it tries your query in Lilliput first, and only walks into Brobdingnag
 > when it knows what will happen there.
 
+Translations: [Bahasa Indonesia](docs/translations/README.id.md)
+
 ## Why
 
 Agents write SQL that works on a small table and breaks on a big one. They do not know that `events` has
