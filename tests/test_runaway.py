@@ -444,7 +444,8 @@ def test_audit_verify_head_that_is_not_a_hash_is_an_error(settings, bad):
     _some_history(settings)
     out = runaway.audit_verify(settings, head=bad)
     assert out["status"] == "error", out
-    assert "--head" in out["error"] and "64" in out["error"]
+    assert "--head" in out["error"]
+    assert "64" in out["error"]
     assert "audit verify --json" in out["next_step"]
     assert "problems" not in out
 
@@ -472,7 +473,8 @@ def test_audit_verify_head_cli_exit_codes(settings, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "ok"
     assert main(["audit", "verify", "--head", "xyz", "--json"]) == 1
     out = json.loads(capsys.readouterr().out)
-    assert out["status"] == "error" and "'xyz' (3 characters)" in out["error"]
+    assert out["status"] == "error"
+    assert "'xyz' (3 characters)" in out["error"]
     assert main(["audit", "verify", "--head", "a" * 64, "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["status"] == "fail"
     assert main(["audit", "verify", "--head", "xyz"]) == 1
