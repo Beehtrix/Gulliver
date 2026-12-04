@@ -24,15 +24,10 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from . import __version__, lineage
-from .config import ConfigError, Settings, find_config_file, table_section
+from .config import ConfigError, Settings, find_config_file, read_config_file, table_section
 from .engines import DIALECTS, EngineError, dialect_for
 from .lint import lint
 from .sqlsafety import classify
-
-try:  # Python 3.11+
-    import tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib  # type: ignore[no-redef]
 
 MARKER = "<!-- gulliver-review -->"
 REHEARSAL_FRACTIONS = [0.01, 0.03]
@@ -102,8 +97,7 @@ def load_policy(config_path: str | os.PathLike[str] | None = None,
     data: dict[str, Any] = {}
     path = find_config_file(config_path)
     if path:
-        with path.open("rb") as fh:
-            data = table_section(tomllib.load(fh), "review")
+        data = table_section(read_config_file(path), "review")
     data.update({k: v for k, v in (overrides or {}).items() if v is not None})
     return Policy.from_mapping(data)
 
@@ -497,6 +491,30 @@ def _collect_git(models_dir: str, base: str, head: str, repo: str | None, ref_sc
             "notes": notes}
 
 
+def _read_review_manifest(
+    path: str, role: str
+) -> tuple[dict[str, Any], dict[str, lineage.Model]]:
+    label = f"{role} manifest"
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{label} is not valid JSON: {path} (line {exc.lineno}, column {exc.colno})") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"{label} could not be read as UTF-8: {path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} is not a JSON object: {path}")
+    if "nodes" in data and not isinstance(data["nodes"], dict):
+        raise ValueError(f"{label} has a non-object nodes field: {path}")
+    metadata = data.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ValueError(f"{label} has a non-object metadata field: {path}")
+    try:
+        models = lineage.load_models(manifest=path)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        raise ValueError(f"{label} contains unreadable or invalid model data: {path}") from exc
+    return metadata or {}, models
+
+
 def _collect_manifests(manifest_base: str | None, manifest_head: str | None) -> dict[str, Any]:
     if not manifest_head or not Path(manifest_head).is_file():
         return {"status": "error", "error": f"head manifest not found: {manifest_head}",
@@ -507,12 +525,10 @@ def _collect_manifests(manifest_base: str | None, manifest_head: str | None) -> 
                              "compared. Gulliver does not fall back to reviewing every model. Download the "
                              "production manifest.json (for example from the last main build) and pass it."}
     try:
-        meta_b = json.loads(Path(manifest_base).read_text(encoding="utf-8")).get("metadata") or {}
-        meta_h = json.loads(Path(manifest_head).read_text(encoding="utf-8")).get("metadata") or {}
-        base_models = lineage.load_models(manifest=manifest_base)
-        head_models = lineage.load_models(manifest=manifest_head)
-    except (json.JSONDecodeError, KeyError, AttributeError) as exc:
-        return {"status": "error", "error": f"could not read a manifest: {exc}",
+        meta_b, base_models = _read_review_manifest(manifest_base, "base")
+        meta_h, head_models = _read_review_manifest(manifest_head, "head")
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc),
                 "next_step": "Pass dbt target/manifest.json files."}
     if meta_b.get("project_id") and meta_h.get("project_id") and meta_b["project_id"] != meta_h["project_id"]:
         return {"status": "block", "action": "review", "reason": "base_manifest_stale",

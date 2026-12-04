@@ -123,7 +123,8 @@ read-only: the comment step warns and the gate still runs.
 ## Guarantees
 
 - No base, no review: a missing base ref, no shared history (shallow clone) or a missing, empty or foreign base
-  manifest gives `block`, never "review everything". A `--models` folder that is in neither the base, the head nor
+  manifest gives `block`, never "review everything". A malformed manifest gives `error` with the base or head
+  role, file path and reason. A `--models` folder that is in neither the base, the head nor
   the checkout (a typo) gives `block` too, never "no SQL model changed".
 - Without `--rehearse` nothing runs: cost comes from the engine's estimate (BigQuery dry run, EXPLAIN elsewhere)
   and goes through the same preflight as `gulliver preflight`. With `--rehearse`, sample runs go through the same

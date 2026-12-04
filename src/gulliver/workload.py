@@ -453,7 +453,14 @@ def read_file(path: str, days: float) -> History:
     target = Path(path).expanduser()
     if not target.is_file():
         raise SourceError(_error(f"File not found: {path}", "Give the path of a CSV or JSONL export."))
-    text = target.read_text(encoding="utf-8-sig")   # Excel's "CSV UTF-8" starts with a byte order mark
+    try:
+        text = target.read_text(encoding="utf-8-sig")   # Excel's "CSV UTF-8" starts with a byte order mark
+    except UnicodeDecodeError as exc:
+        bad = exc.object[exc.start]
+        raise SourceError(_error(
+            f"{path} is not UTF-8 text (byte {bad:#x} at position {exc.start})",
+            'Save the export as UTF-8 (in Excel: "CSV UTF-8"), then run gulliver top --file again.',
+        )) from None
     suffix = target.suffix.lower()
     rows: list[dict[str, Any]]
     try:

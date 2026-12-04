@@ -33,6 +33,10 @@ exists on disk, more than one value, a files-only flag (`--format sarif|github|g
 a bare word, or it ends in `/` or `.sql`, or holds a `/`) switches to files mode. So a mistyped or missing
 `models/` gives `Not found` and exit 1, not a SQL parse error.
 
+`-o PATH` does not create folders. If `PATH` is a folder, its folder does not exist yet, or it cannot be written,
+the command prints `could not write the output file: ...` with the path (as `status: error` JSON with `--json`)
+and exits 1, so create the report folder first (`mkdir -p reports`). This holds for `lint`, `fix`, `translate`, `receipt`, `spend` and `top`.
+
 Exit codes: `0` nothing at or above `fail_on`, `2` at least one finding fails the check (or, for
 `fix --check`, a rewrite is available), `1` a path or the config is wrong.
 

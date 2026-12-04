@@ -1,4 +1,5 @@
-"""Data quality checks in one aggregate scan: unique, not null, accepted values, range, freshness, row count.
+"""Data quality checks in one aggregate scan: unique, not null, accepted values, range, freshness, relationship,
+row count.
 
 The checks become a single SELECT of counters, so a table is read once, and that SELECT goes through
 the same budget gate as every other query.
@@ -26,10 +27,13 @@ class CheckSpec:
     max_null: dict[str, float] = field(default_factory=dict)    # column -> max NULL share, in percent
     min_rows: int | None = None
     max_change_pct: float | None = None
+    # (column, (table, column) or (schema, table, column)): each non-NULL value must exist in the reference
+    relationships: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def is_empty(self) -> bool:
         return not (self.unique or self.not_null or self.accepted or self.ranges or self.fresh
-                    or self.max_null or self.min_rows is not None or self.max_change_pct is not None)
+                    or self.max_null or self.relationships or self.min_rows is not None
+                    or self.max_change_pct is not None)
 
 @dataclass(frozen=True)
 class CheckConfig:
@@ -313,6 +317,10 @@ def merge_specs(base: CheckSpec, override: CheckSpec) -> CheckSpec:
     fresh.update(override.fresh)
     max_null = dict(base.max_null)
     max_null.update(override.max_null)
+    relationships = list(base.relationships)
+    for rel in override.relationships:
+        if rel not in relationships:
+            relationships.append(rel)
     min_rows = override.min_rows if override.min_rows is not None else base.min_rows
     max_change_pct = override.max_change_pct if override.max_change_pct is not None else base.max_change_pct
     return CheckSpec(
@@ -324,6 +332,7 @@ def merge_specs(base: CheckSpec, override: CheckSpec) -> CheckSpec:
         max_null=max_null,
         min_rows=min_rows,
         max_change_pct=max_change_pct,
+        relationships=relationships,
     )
 
 
@@ -344,13 +353,27 @@ def _null_pct(column: str, text: str) -> float:
     return value
 
 
+RELATIONSHIP_EXAMPLE = "Pass --relationship col=table.col, e.g. --relationship user_id=users.user_id."
+
+
+def _relationship(text: str) -> tuple[str, tuple[str, ...]]:
+    """'user_id=users.user_id' or 'user_id=crm.users.user_id' -> ('user_id', ('users', 'user_id'))."""
+    col, sep, ref = text.partition("=")
+    parts = tuple(p.strip() for p in ref.split("."))
+    if not sep or not col.strip() or len(parts) not in (2, 3) or not all(parts):
+        raise UsageError(f"--relationship needs col=table.col (or col=schema.table.col), got '{text}'",
+                         RELATIONSHIP_EXAMPLE)
+    return col.strip(), parts
+
+
 def parse_spec(unique: list[str] | None = None, not_null: list[str] | None = None,
                accepted: list[str] | None = None, ranges: list[str] | None = None,
                fresh: list[str] | None = None, min_rows: int | None = None,
                max_change_pct: float | None = None,
-               max_null: list[str] | None = None) -> CheckSpec:
+               max_null: list[str] | None = None,
+               relationships: list[str] | None = None) -> CheckSpec:
     """Parse CLI-style strings: unique 'id' or 'a,b'; accepted 'status=new|paid'; range 'amount=0:1000';
-    fresh 'ts=24h'."""
+    fresh 'ts=24h'; relationship 'user_id=users.user_id'."""
     if min_rows is not None and min_rows < 0:
         raise ValueError(f"min_rows needs 0 or more, got {min_rows!r}")
     if max_change_pct is not None and not (math.isfinite(max_change_pct) and max_change_pct >= 0):
@@ -393,6 +416,10 @@ def parse_spec(unique: list[str] | None = None, not_null: list[str] | None = Non
         except ValueError as exc:
             raise UsageError(f"--fresh: {exc}", example) from exc
         spec.fresh[col.strip()] = age.strip()
+    for r in relationships or []:
+        rel = _relationship(r)
+        if rel not in spec.relationships:
+            spec.relationships.append(rel)
     return spec
 
 
@@ -408,6 +435,19 @@ def _range_bound(column: str, text: str) -> float:
 
 def _lit(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def _orphan(engine: Engine, source: str, column: str, ref: tuple[str, ...]) -> str:
+    """A row's value is set and missing from the referenced column: NULLs are never orphans.
+
+    The other table is read in a correlated NOT EXISTS inside the same statement, so it goes through the same
+    gate and estimate as the rest of the check. The outer column is qualified with the checked source so a
+    referenced column of the same name cannot capture it."""
+    q = engine.quote
+    outer = "gv_src" if source.endswith(" AS gv_src") else source
+    table = ".".join(q(p) for p in ref[:-1])
+    return (f"{outer}.{q(column)} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {table} AS gv_ref "
+            f"WHERE gv_ref.{q(ref[-1])} = {outer}.{q(column)})")
 
 
 def build_sql(engine: Engine, source: str, spec: CheckSpec, where: str | None = None) -> tuple[str, list[dict]]:
@@ -450,6 +490,9 @@ def build_sql(engine: Engine, source: str, spec: CheckSpec, where: str | None = 
             {"min": lo, "max": hi})
     for col, age in spec.fresh.items():
         add(f"MAX({q(col)})", "freshness", col, {"max_age": age})
+    for col, ref in spec.relationships:
+        add(f"SUM(CASE WHEN {_orphan(engine, source, col, ref)} THEN 1 ELSE 0 END)", "relationship", col,
+            {"references": ".".join(ref)})
     sql = f"SELECT {', '.join(parts)} FROM {source}"
     if where:
         sql += f" WHERE {where}"
@@ -500,6 +543,10 @@ def sample_sql(engine: Engine, source: str, spec: CheckSpec, outcome: dict[str, 
         if hi is not None:
             bounds.append(f"{q(column)} > {hi}")
         conditions.append("(" + (" OR ".join(bounds) or "FALSE") + ")")
+    elif kind == "relationship":
+        columns = [column]
+        ref = next(r for c, r in spec.relationships if c == column and ".".join(r) == outcome["references"])
+        conditions.append(_orphan(engine, source, column, ref))
     else:
         return None
     alias = "gv_sample_count"
@@ -543,11 +590,11 @@ def evaluate(row: dict[str, Any], plan: list[dict], spec: CheckSpec, previous_ro
                 ok = False
                 out["message"] = "The table or query returned no rows."
             out["passed"] = ok
-        elif check in ("unique", "not_null", "accepted_values", "range"):
+        elif check in ("unique", "not_null", "accepted_values", "range", "relationship"):
             bad = int(value or 0)
             out["failing_rows"] = bad
             out["passed"] = bad == 0
-            for key in ("values", "min", "max"):
+            for key in ("values", "min", "max", "references"):
                 if key in item:
                     out[key] = item[key]
         elif check == "null_rate":

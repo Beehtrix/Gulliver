@@ -135,6 +135,22 @@ def test_csv_keeps_newlines_in_quoted_sql_and_reads_a_bom(settings, tmp_path):
     assert r["top"][0]["analysis"]["tables"] == ["events"]
 
 
+def test_non_utf8_file_names_the_byte_and_says_to_save_as_utf8(settings, tmp_path, demo_db, capsys):
+    path = tmp_path / "latin.csv"
+    path.write_bytes(b"query,calls\nSELECT caf\xe9,3\n")
+    r = workload.top(settings, path=str(path))
+    assert r["status"] == "error"
+    assert r["error"] == f"{path} is not UTF-8 text (byte 0xe9 at position 22)"
+    assert r["next_step"] == (
+        'Save the export as UTF-8 (in Excel: "CSV UTF-8"), then run gulliver top --file again.'
+    )
+    assert main(["--dsn", demo_db, "top", "--file", str(path), "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "error"
+    assert data["error"] == r["error"]
+    assert data["next_step"] == r["next_step"]
+
+
 def test_file_rows_with_infinite_numbers_are_skipped(settings, tmp_path):
     path = tmp_path / "inf.csv"
     path.write_text("query,calls,bytes,cost_usd\nSELECT 1,inf,1,1\nSELECT 2,1,1,nan\nSELECT 3,1,1,1\n",
@@ -152,7 +168,10 @@ def test_postgres_parameters_that_cannot_be_tokenized_do_not_crash(settings, tmp
     ]), encoding="utf-8")
     r = workload.top(settings, path=str(path), dialect="postgres")
     assert r["status"] in ("ok", "warn") and r["totals"]["groups"] == 3
-    assert r["top"][0]["analysis"]["kind"] == "block" and "Could not parse" in r["top"][0]["analysis"]["reason"]
+    # older sqlglot cannot tokenize `$1,$2` (blocked with a reason), 30.36+ can (a read); never a crash
+    for row in r["top"][:2]:
+        a = row["analysis"]
+        assert a["kind"] == "read" or (a["kind"] == "block" and "Could not parse" in a["reason"])
     assert r["top"][2]["analysis"]["kind"] == "read"
 
 
@@ -491,8 +510,8 @@ def test_pg_stat_statements_leaves_out_gulliver_and_catalog_statements(state, mo
     sqls = [t["sql"] for t in r["top"]]
     assert sqls == ["SELECT * FROM ev WHERE a IN ($1,$2)", "select count(*) from orders where status = $1",
                     "select * from orders where id = $1"]
-    # Postgres keeps `$1,$2` unspaced; sqlglot cannot tokenize it: the group is reported, not a crash
-    assert r["top"][0]["analysis"]["kind"] == "block"
+    # Postgres keeps `$1,$2` unspaced; older sqlglot cannot tokenize it: the group is reported, not a crash
+    assert r["top"][0]["analysis"]["kind"] in ("block", "read")
     assert all("pg_class" not in m["sql"] for m in r["materialize"])
     assert any("7 statement(s) left out" in n for n in r["notes"])
 

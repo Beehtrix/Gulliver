@@ -18,6 +18,7 @@ from urllib.parse import quote
 from xml.sax.saxutils import quoteattr as _quoteattr
 
 from . import __version__
+from .cli import write_output_file
 from .lint import RULES
 from .lint_files import META_RULES, FileResult, fails, fingerprint, rule_name
 
@@ -493,9 +494,7 @@ def _looks_like_path(value: str) -> bool:
 
 def _write_or_print(text: str, output: str | None) -> None:
     if output:
-        from pathlib import Path
-
-        Path(output).write_text(text + "\n", encoding="utf-8")
+        write_output_file(output, text + "\n")
     else:
         print(text)
 

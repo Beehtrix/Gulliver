@@ -465,6 +465,19 @@ def test_audit_key_makes_hashes_hmacs(settings, monkeypatch):
     assert res["status"] == "fail" and any("set GULLIVER_AUDIT_KEY" in p for p in res["problems"])
 
 
+def test_audit_reports_non_utf8_byte_as_damaged_line(settings):
+    _some_history(settings)
+    audit_path = settings.state_dir / "audit.jsonl"
+    raw = bytearray(audit_path.read_bytes())
+    raw[20] = 0xE9
+    audit_path.write_bytes(bytes(raw))
+
+    res = runaway.audit_verify(settings)
+    assert res["status"] == "fail"
+    assert any("audit.jsonl line 1 is not UTF-8 text" in p for p in res["problems"])
+    assert main(["audit", "verify", "--json"]) == 4
+
+
 def test_audit_counts_lines_written_before_the_chain(settings):
     settings.state_dir.mkdir(parents=True, exist_ok=True)
     (settings.state_dir / "ledger.jsonl").write_text(json.dumps({"at": "2026-01-01T00:00:00+00:00", "kind": "run",

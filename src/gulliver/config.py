@@ -221,18 +221,24 @@ def connection_from_dsn(dsn: str, name: str = "default") -> Connection:
     raise ConfigError(f"Unsupported DSN scheme '{scheme}'. Use duckdb, postgresql, bigquery or snowflake.")
 
 
+def _resolve_explicit_config(raw: str | os.PathLike[str]) -> Path:
+    path = Path(raw)
+    if path.is_dir():
+        raise ConfigError(f"Config file {raw} is a folder; give the path of a gulliver.toml")
+    if not path.is_file():
+        raise ConfigError(f"Config file not found: {raw}")
+    return path
+
+
 def find_config_file(explicit: str | os.PathLike[str] | None = None) -> Path | None:
-    candidates = []
     if explicit:
-        candidates.append(Path(explicit))
-    if os.environ.get("GULLIVER_CONFIG"):
-        candidates.append(Path(os.environ["GULLIVER_CONFIG"]))
-    candidates.append(Path.cwd() / "gulliver.toml")
-    for path in candidates:
-        if path.is_file():
-            return path
-    if explicit:
-        raise ConfigError(f"Config file not found: {explicit}")
+        return _resolve_explicit_config(explicit)
+    env_config = os.environ.get("GULLIVER_CONFIG")
+    if env_config:
+        return _resolve_explicit_config(env_config)
+    default_path = Path.cwd() / "gulliver.toml"
+    if default_path.is_file():
+        return default_path
     return None
 
 
@@ -246,6 +252,18 @@ def table_section(data: dict[str, Any], key: str, *, name: str | None = None) ->
     return dict(value)
 
 
+def read_config_file(path: Path) -> dict[str, Any]:
+    """Parse a gulliver.toml. Broken TOML or a file that is not UTF-8 raises a ConfigError that names `path`."""
+    try:
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} is not UTF-8 text (byte 0x{exc.object[exc.start]:02x} "
+                          f"at position {exc.start})") from exc
+
+
 def load_settings(
     config_path: str | os.PathLike[str] | None = None,
     dsn: str | None = None,
@@ -254,8 +272,7 @@ def load_settings(
     data: dict[str, Any] = {}
     path = find_config_file(config_path)
     if path:
-        with path.open("rb") as fh:
-            data = tomllib.load(fh)
+        data = read_config_file(path)
         unknown = set(data) - KNOWN_TOP_LEVEL
         if unknown:
             raise ConfigError(

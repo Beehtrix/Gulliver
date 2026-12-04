@@ -1,9 +1,12 @@
 import asyncio
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from gulliver.cli import main
+from gulliver.cli import main, write_output_file
 from gulliver.demo import MAX_EVENTS, build_demo
 from gulliver.mcp_server import build_server, export_tools
 
@@ -117,6 +120,71 @@ def test_cli_sql_from_file(demo_db, state, tmp_path, capsys):
     assert data["actual"]["rows"] == 8
 
 
+@pytest.mark.parametrize(("command", "options"), [
+    ("translate", ["--to", "bigquery"]),
+    ("preflight", []),
+    ("rehearse", []),
+    ("run", []),
+    ("incremental", ["--time-column", "ts", "--no-savings"]),
+])
+@pytest.mark.parametrize(("filename", "exists"), [("existing.sql", True), ("missing.SQL", False)])
+def test_cli_rejects_positional_sql_filename(demo_db, state, tmp_path, command, options, filename, exists):
+    sql_path = f"models/{filename}"
+    if exists:
+        file_path = tmp_path / sql_path
+        file_path.parent.mkdir()
+        file_path.write_text("SELECT 1\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "gulliver.cli", "--dsn", demo_db, command, sql_path, *options],
+        input="",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert not any((state / "receipts").glob("*.json"))
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.strip() == (
+        f'gulliver: "{sql_path}" looks like a file name, not SQL. '
+        f"Use -f {sql_path} to read the SQL from a file."
+    )
+
+
+@pytest.mark.parametrize(("sql_args", "stdin", "expected"), [
+    (["SELECT 1"], "", "SELECT 1"),
+    (["SELECT\tproject.sql"], "", "SELECT project.sql"),
+    (["-"], "SELECT 1\n", "SELECT 1"),
+    ([], "SELECT 1\n", "SELECT 1"),
+    (["-f", "query.sql"], "", "SELECT 2"),
+])
+def test_cli_translate_sql_input_modes(state, tmp_path, sql_args, stdin, expected):
+    (tmp_path / "query.sql").write_text("SELECT 2\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "gulliver.cli", "translate", "--to", "bigquery", "--json", *sql_args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["status"] == "ok"
+    assert " ".join(data["sql"].split()) == expected
+
+
+@pytest.mark.parametrize("command", ["lint", "fix"])
+def test_cli_lint_and_fix_keep_sql_path_detection(state, capsys, command):
+    # Quoted identifiers fall outside the existing file-mode heuristic.
+    assert main([command, 'a."b".sql', "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "block"
+
+
 def test_tool_export_formats():
     mcp_tools = export_tools("mcp")
     assert {t["name"] for t in mcp_tools} == TOOLS
@@ -223,6 +291,57 @@ def test_cli_translate_output_file(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["warnings"]  # still printed
     assert out.read_text(encoding="utf-8") == data["sql"]
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_cli_translate_output_path_is_a_folder(state, tmp_path, capsys, as_json):
+    out = tmp_path / "report_dir"
+    out.mkdir()
+    args = ["translate", "--from", "duckdb", "--to", "bigquery", "-o", "report_dir", "select 1"]
+    assert main([*args, "--json"] if as_json else args) == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    if as_json:
+        data = json.loads(captured.out)
+        assert data["status"] == "error"
+        assert "could not write the output file" in data["error"]
+        assert "report_dir" in data["error"]
+        assert "folder" in data["error"]
+    else:
+        assert "report_dir" in captured.out
+    assert out.is_dir()
+
+
+def test_write_output_file_survives_a_folder_that_cannot_be_searched(tmp_path, monkeypatch):
+    """Python 3.10-3.13 raise PermissionError from is_dir()/exists() on such a path; it must still be a ValueError."""
+    def denied(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "write_text", denied)
+    monkeypatch.setattr(Path, "is_dir", denied)
+    monkeypatch.setattr(Path, "exists", denied)
+    out = tmp_path / "locked" / "model.sql"
+    with pytest.raises(ValueError, match="could not write the output file") as caught:
+        write_output_file(str(out), "select 1")
+    assert str(out) in str(caught.value)
+    assert "Permission denied" in str(caught.value)
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_cli_translate_output_folder_missing(state, tmp_path, capsys, as_json):
+    out = tmp_path / "missing" / "model.bq.sql"
+    args = ["translate", "--from", "duckdb", "--to", "bigquery", "-o", "missing/model.bq.sql", "select 1"]
+    assert main([*args, "--json"] if as_json else args) == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    if as_json:
+        data = json.loads(captured.out)
+        assert data["status"] == "error"
+        assert "missing/model.bq.sql" in data["error"]
+        assert "does not exist" in data["error"]
+    else:
+        assert "missing/model.bq.sql" in captured.out
+    assert not out.parent.exists()
 
 
 
@@ -413,3 +532,33 @@ def test_cli_spend_refuses_a_huge_days_but_keeps_long_windows(demo_db, state, ca
         assert data["status"] == "error" and "36500" in data["error"] and data["next_step"]
     assert main(["--dsn", demo_db, "spend", "--days", "400", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["days"] == 400
+
+
+@pytest.mark.parametrize("command", ["lineage", "impact"])
+def test_cli_names_a_model_file_that_is_not_utf8(command, state, tmp_path, capsys):
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "a.sql").write_bytes(b"select 'caf\xe9' as x from raw.events\n")
+    (models / "b.sql").write_text("select * from {{ ref('a') }}\n", encoding="utf-8")
+    args = {"lineage": ["--models", str(models)], "impact": ["a", "--models", str(models)]}[command]
+    assert main([command, *args, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "error"
+    assert result["error"] == f"{models / 'a.sql'} is not UTF-8 text (byte 0xe9 at position 11)"
+    assert result["next_step"] == "Save the model file as UTF-8, then run the command again."
+
+
+@pytest.mark.parametrize("command", ["lineage", "impact"])
+def test_cli_skips_folders_named_like_sql_files(command, state, tmp_path, capsys):
+    models = tmp_path / "models"
+    (models / "archive.sql").mkdir(parents=True)
+    (models / "archive.sql" / "old.sql").write_text("select 2 as y from raw.legacy", encoding="utf-8")
+    (models / "nested" / "old.sql").mkdir(parents=True)
+    (models / "a.sql").write_text("select 1 as x from raw.events", encoding="utf-8")
+    args = {"lineage": ["--models", str(models)], "impact": ["raw.events.x", "--models", str(models)]}[command]
+    assert main([command, *args, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] in ("ok", "warn")
+    assert result["errors"] == {}
+    if command == "lineage":
+        assert sorted(m["name"] for m in result["models"]) == ["a", "old"]

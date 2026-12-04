@@ -26,14 +26,30 @@ def _read_sql(args: argparse.Namespace) -> str:
         return sys.stdin.read()
     if not args.sql:
         raise SystemExit("gulliver: give SQL as an argument, with -f file.sql, or on stdin")
+    if (
+        getattr(args, "command", None) not in ("lint", "fix")
+        and args.sql.lower().endswith(".sql")
+        and not any(char.isspace() for char in args.sql)
+    ):
+        raise SystemExit(
+            f'gulliver: "{args.sql}" looks like a file name, not SQL. '
+            f"Use -f {args.sql} to read the SQL from a file."
+        )
     return args.sql
+
+
+def write_output_file(path: str, text: str) -> None:
+    """Write `text` to `path` as UTF-8. A path that cannot be written raises a ValueError that names it."""
+    from .lint_files import write_utf8_file
+
+    write_utf8_file(path, text, label="output file")
 
 
 def _write_output(args: argparse.Namespace, text: str | None) -> None:
     """`-o/--output PATH`: write text (SQL, a receipt) to a UTF-8 file, when there is something to write."""
     path = getattr(args, "output", None)
     if path and text is not None:
-        Path(path).write_text(text, encoding="utf-8")
+        write_output_file(path, text)
 
 
 def _print_human(result: dict[str, Any]) -> None:
@@ -343,8 +359,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-rows", type=int)
     p.add_argument("--max-change", type=float, help="Max %% row-count change since the last check")
     p.add_argument("--max-null", action="append", help="col=PCT: at most this %% of rows may be NULL (repeatable)")
+    p.add_argument("--relationship", action="append", dest="relationships",
+                   help="col=table.col or col=schema.table.col: every non-NULL value must exist there (repeatable)")
     p.add_argument("--samples", type=int, choices=range(21), default=0,
-                   help="Up to N offending values per failed unique/accepted/range check (0-20; extra gated queries)")
+                   help="Up to N offending values per failed unique/accepted/range/relationship check "
+                        "(0-20; extra gated queries)")
 
     p = sub.add_parser("selftest", help="Check Gulliver itself: 'security' runs the bypass test set and the sandbox")
     p.add_argument("suite", choices=["security"])
@@ -561,11 +580,12 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                         args.min_rows is not None,
                         args.max_change is not None,
                         args.max_null,
+                        args.relationships,
                     ])
                     if check_flags_passed:
                         parser.error(
                             "do not pass check flags (--where, --unique, --not-null, --accepted, "
-                            "--range, --fresh, --max-null, --min-rows, --max-change) when using --all."
+                            "--range, --fresh, --max-null, --relationship, --min-rows, --max-change) when using --all."
                         )
                     result = features.check_all(settings, connection=conn, samples=args.samples)
                 else:
@@ -575,7 +595,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                                             unique=args.unique, not_null=args.not_null, accepted=args.accepted,
                                             ranges=args.ranges, fresh=args.fresh, min_rows=args.min_rows,
                                             max_change_pct=args.max_change, samples=args.samples,
-                                            max_null=args.max_null)
+                                            max_null=args.max_null, relationships=args.relationships)
             return _emit(result, args.json)
         if args.command == "calibration":
             from .calibration import calibration, render_calibration

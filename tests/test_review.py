@@ -322,6 +322,33 @@ def test_review_missing_or_foreign_base_manifest_blocks(tmp_path, state):
     assert review.review(None, manifest_base=other, manifest_head=head)["reason"] == "base_manifest_stale"
 
 
+@pytest.mark.parametrize("role", ["base", "head"])
+@pytest.mark.parametrize(("contents", "message"), [
+    ("{", "is not valid JSON: {path} (line 1, column 2)"),
+    ("[]", "is not a JSON object: {path}"),
+    ('{"nodes": "x"}', "has a non-object nodes field: {path}"),
+])
+def test_review_invalid_manifest_identifies_file(tmp_path, state, role, contents, message):
+    manifests = {name: _manifest(tmp_path / f"{name}.json", {"a": ("select 1 as x", [])})
+                 for name in ("base", "head")}
+    (tmp_path / f"{role}.json").write_text(contents, encoding="utf-8")
+
+    result = review.review(None, manifest_base=manifests["base"], manifest_head=manifests["head"])
+
+    assert result["status"] == "error"
+    assert result["error"] == f"{role} manifest " + message.format(path=manifests[role])
+    assert result["next_step"] == "Pass dbt target/manifest.json files."
+
+
+def test_cli_review_invalid_manifest_returns_error(tmp_path, state, capsys):
+    base = _manifest(tmp_path / "base.json", {"a": ("select 1 as x", [])})
+    head = tmp_path / "head.json"
+    head.write_text("[]", encoding="utf-8")
+
+    assert main(["review", "--manifest-base", base, "--manifest-head", str(head), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"] == f"head manifest is not a JSON object: {head}"
+
+
 # -- policy ----------------------------------------------------------------------------------------------------
 def test_policy_from_toml_and_errors(tmp_path, state):
     cfg = tmp_path / "gulliver.toml"
