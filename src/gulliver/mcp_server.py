@@ -397,13 +397,14 @@ def _register_feature_tools(server: Any) -> None:
     @server.tool(name="gulliver_check", annotations=SAVES_HISTORY,
                  description="Data quality checks on one table or query (or run a configured check from gulliver.toml "
                              "by name), all in one aggregate scan (budget-checked, over budget returns block): unique "
-                             "keys, not-null, accepted values, numeric ranges, freshness, min rows and row-count "
+                             "keys, not-null, accepted values, numeric ranges, freshness, relationships (every "
+                             "value exists in another table), min rows and row-count "
                              "change since the last check. Every check runs and is reported; status 'fail' means at "
                              "least one failed. It stores the row count in the local .gulliver folder for the next "
                              "max_change_pct comparison. Give at least one check or a configured name. Use it after "
                              "a load or before trusting data; use gulliver_diff to compare two versions. Optional "
                              "samples (0-20, default 0) adds one separately budget-gated query per failed "
-                             "unique/accepted/range check; values follow the result policy.")
+                             "unique/accepted/range/relationship check; values follow the result policy.")
     def gulliver_check(
         target: Annotated[str | None, Field(description="Table name or a SELECT to check. Omit when name is given.")] = None,
         name: Annotated[str | None, Field(description="Configured check name from gulliver.toml (e.g. 'events'). "
@@ -420,6 +421,9 @@ def _register_feature_tools(server: Any) -> None:
         accepted: Annotated[list[str] | None, Field(description="Allowed values per column, as 'column=a|b|c'.")] = None,
         ranges: Annotated[list[str] | None, Field(description="'column=min:max' (either side may be empty).")] = None,
         fresh: Annotated[list[str] | None, Field(description="'column=24h': newest value must be at most this old.")] = None,
+        relationships: Annotated[list[str] | None, Field(description="'column=table.column' (or "
+                                                                    "'column=schema.table.column'): every non-NULL "
+                                                                    "value must exist in that column.")] = None,
         min_rows: Annotated[int | None, Field(description="Fail when fewer rows.", ge=0)] = None,
         max_change_pct: Annotated[float | None, Field(description="Fail when the row count moved more than this "
                                                                   "percent since the last check.", ge=0)] = None,
@@ -431,7 +435,8 @@ def _register_feature_tools(server: Any) -> None:
                     "next_step": "Provide target='table' or name='configured_check'."}
         return _guard(features.check, target or name, name=name, connection=connection, where=where, unique=unique,
                       not_null=not_null, accepted=accepted, ranges=ranges, fresh=fresh, min_rows=min_rows,
-                      max_change_pct=max_change_pct, samples=samples, max_null=max_null)
+                      max_change_pct=max_change_pct, samples=samples, max_null=max_null,
+                      relationships=relationships)
 
     @server.tool(name="gulliver_top", annotations=RUNS_QUERIES,
                  description="Workload review: the most expensive repeated queries (grouped by shape, literals "

@@ -162,11 +162,16 @@ def verify_chain(path: Path) -> dict[str, Any]:
     prev = GENESIS
     started = keyed = False
     must_key = strict or marker is not None
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
+    for number, raw_line in enumerate(path.read_bytes().splitlines(), start=1):
+        if not raw_line.strip():
             continue
         out["entries"] += 1
         after_key = must_key and out["entries"] > before
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            out["problems"].append(f"{path.name} line {number} is not UTF-8 text")
+            continue
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:

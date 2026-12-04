@@ -450,8 +450,9 @@ def audit_verify(settings: Settings, head: str | None = None) -> dict[str, Any]:
     problems = ledger["problems"] + trail["problems"]
     audited: dict[tuple[str, str], dict[str, Any]] = {}
     if trail_path.is_file():
-        for line in trail_path.read_text(encoding="utf-8").splitlines():
+        for raw_line in trail_path.read_bytes().splitlines():
             try:
+                line = raw_line.decode("utf-8")
                 entry = json.loads(line)
                 kind = entry.get("kind")
                 item_id = entry.get("id")

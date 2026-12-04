@@ -527,6 +527,31 @@ def test_cli_files_formats_exit_codes_and_output(state, tmp_path, capsys):
     assert "| GV001 | select-star | warn |" in md
 
 
+@pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize("kind", ["folder", "missing_folder"])
+def test_cli_files_output_path_errors(state, tmp_path, capsys, kind, as_json):
+    _write(tmp_path / "models" / "a.sql", "select x from t limit 5\n")
+    out_arg = "report_dir" if kind == "folder" else "reports/gulliver.sarif"
+    out = tmp_path / out_arg
+    if kind == "folder":
+        out.mkdir()
+    args = ["lint", "models", "--format", "sarif", "-o", out_arg]
+    assert main([*args, "--json"] if as_json else args) == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    if as_json:
+        data = json.loads(captured.out)
+        assert data["status"] == "error"
+        assert "could not write the output file" in data["error"]
+        assert out_arg in data["error"]
+    else:
+        assert out_arg in captured.out
+    if kind == "folder":
+        assert out.is_dir()
+    else:
+        assert not out.parent.exists()   # a missing folder is reported, not created
+
+
 def test_cli_reads_lint_section_from_toml(state, tmp_path, capsys):
     _write(tmp_path / "gulliver.toml", '[lint]\nfail_on = "warn"\ndisable = ["GV002"]\nexclude = ["legacy"]\n')
     _write(tmp_path / "q.sql", "select x from t\n")
@@ -840,6 +865,23 @@ def test_missing_or_invalid_baseline_is_an_error(state, tmp_path, capsys):
     assert "not a Gulliver baseline" in capsys.readouterr().out
 
 
+def test_folder_baseline_reports_clear_error_and_valid_json(state, tmp_path, capsys):
+    _baseline_project(tmp_path)
+    (tmp_path / "d").mkdir()
+    capsys.readouterr()
+
+    assert main(["lint", "models", "--baseline", "d", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "error"
+    assert "is a folder" in data["error"]
+    assert "not valid JSON" not in data["error"]
+    assert ".gulliver-baseline.json" in data["error"]
+    assert data["next_step"]
+
+    assert main(["lint", "models", "--baseline", "d"]) == 1
+    assert "is a folder" in capsys.readouterr().out
+
+
 def test_baseline_from_toml_is_relative_to_the_toml_and_works_from_a_subfolder(state, tmp_path, monkeypatch, capsys):
     _write(tmp_path / "gulliver.toml", '[lint]\nbaseline = "gulliver-baseline.json"\n')
     _baseline_project(tmp_path)
@@ -858,6 +900,25 @@ def test_write_baseline_without_any_path_is_refused(state, tmp_path, capsys):
     _baseline_project(tmp_path)
     assert main(["lint", "models", "--write-baseline"]) == 1
     assert "--write-baseline needs a path" in capsys.readouterr().out
+
+
+def test_write_baseline_to_folder_or_missing_folder_gives_clear_error(state, tmp_path, capsys):
+    _baseline_project(tmp_path)
+    (tmp_path / "d").mkdir()
+
+    assert main(["lint", "models", "--write-baseline", "d", "--json"]) == 1
+    folder_err = json.loads(capsys.readouterr().out)
+    assert folder_err["status"] == "error"
+    assert folder_err["error"] == "could not write the baseline file: d is a folder"
+    assert "--write-baseline" in folder_err["next_step"]
+    assert "Errno" not in folder_err["error"]
+
+    assert main(["lint", "models", "--write-baseline", "nope/b.json", "--json"]) == 1
+    missing_err = json.loads(capsys.readouterr().out)
+    assert missing_err["status"] == "error"
+    assert missing_err["error"] == "could not write the baseline file: the folder of nope/b.json does not exist, create it first"
+    assert "--write-baseline" in missing_err["next_step"]
+    assert not (tmp_path / "nope").exists()
 
 
 def test_lint_baseline_key_must_be_a_path():

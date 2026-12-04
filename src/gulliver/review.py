@@ -24,15 +24,10 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from . import __version__, lineage
-from .config import ConfigError, Settings, find_config_file, table_section
+from .config import ConfigError, Settings, find_config_file, read_config_file, table_section
 from .engines import DIALECTS, EngineError, dialect_for
 from .lint import lint
 from .sqlsafety import classify
-
-try:  # Python 3.11+
-    import tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib  # type: ignore[no-redef]
 
 MARKER = "<!-- gulliver-review -->"
 REHEARSAL_FRACTIONS = [0.01, 0.03]
@@ -102,8 +97,7 @@ def load_policy(config_path: str | os.PathLike[str] | None = None,
     data: dict[str, Any] = {}
     path = find_config_file(config_path)
     if path:
-        with path.open("rb") as fh:
-            data = table_section(tomllib.load(fh), "review")
+        data = table_section(read_config_file(path), "review")
     data.update({k: v for k, v in (overrides or {}).items() if v is not None})
     return Policy.from_mapping(data)
 

@@ -1,5 +1,8 @@
+import json
+
 import pytest
 
+from gulliver.cli import main
 from gulliver.config import ConfigError, connection_from_dsn, load_settings
 
 
@@ -74,6 +77,43 @@ def test_unknown_top_level_section_is_refused(tmp_path, monkeypatch):
     (tmp_path / "gulliver.toml").write_text("budjet = 0.0001\n")
     with pytest.raises(ConfigError, match="budjet"):
         load_settings()
+
+
+BROKEN_CONFIGS = [
+    (b"[budget\n", "is not valid TOML: Expected ']'"),
+    (b'[budget]\nx = "caf\xe9"\n', "is not UTF-8 text (byte 0xe9 at position 17)"),
+]
+
+
+@pytest.mark.parametrize("content, message", BROKEN_CONFIGS)
+def test_broken_or_non_utf8_config_names_the_file(tmp_path, monkeypatch, content, message):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GULLIVER_CONFIG", raising=False)
+    (tmp_path / "gulliver.toml").write_bytes(content)
+    with pytest.raises(ConfigError) as found:
+        load_settings()
+    assert str(found.value).startswith(f"{tmp_path / 'gulliver.toml'} {message}")
+    (tmp_path / "other.toml").write_bytes(content)
+    with pytest.raises(ConfigError) as given:
+        load_settings("other.toml")
+    assert str(given.value).startswith(f"other.toml {message}")
+
+
+@pytest.mark.parametrize("content, message", BROKEN_CONFIGS)
+@pytest.mark.parametrize("args", [["spend"], ["lint", "SELECT 1"], ["review", "--models", "models"]])
+@pytest.mark.parametrize("how", ["cwd", "flag", "env"])
+def test_cli_reports_broken_config_with_file_name(state, tmp_path, monkeypatch, capsys, content, message, args, how):
+    (tmp_path / "gulliver.toml" if how == "cwd" else tmp_path / "bad.toml").write_bytes(content)
+    flags = ["--config", "bad.toml"] if how == "flag" else []
+    if how == "env":
+        monkeypatch.setenv("GULLIVER_CONFIG", "bad.toml")
+    assert main([*flags, "--json", *args]) == 1
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["status"] == "error"
+    assert f"{'gulliver.toml' if how == 'cwd' else 'bad.toml'} {message}" in result["error"]
+    assert result["next_step"] == "Fix gulliver.toml or the flags."
+    assert "Traceback" not in captured.out + captured.err
 
 
 def test_every_known_section_loads(tmp_path, monkeypatch):
@@ -299,4 +339,26 @@ def test_checks_validation_errors(tmp_path, monkeypatch):
     # out of bounds samples
     (tmp_path / "gulliver.toml").write_text("[checks.bad]\nsamples = 25\n")
     with pytest.raises(ConfigError, match="samples must be an integer from 0 to 20"):
+        load_settings()
+
+
+def test_explicit_config_missing_or_folder_never_falls_back_to_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GULLIVER_CONFIG", raising=False)
+    (tmp_path / "gulliver.toml").write_text("[budget]\nday_usd = 2\n")
+    folder = tmp_path / "d"
+    folder.mkdir()
+
+    with pytest.raises(ConfigError, match="Config file not found: nope.toml"):
+        load_settings(config_path="nope.toml")
+
+    with pytest.raises(ConfigError, match=r"Config file d is a folder; give the path of a gulliver\.toml"):
+        load_settings(config_path="d")
+
+    monkeypatch.setenv("GULLIVER_CONFIG", "nope-env.toml")
+    with pytest.raises(ConfigError, match="Config file not found: nope-env.toml"):
+        load_settings()
+
+    monkeypatch.setenv("GULLIVER_CONFIG", "d")
+    with pytest.raises(ConfigError, match=r"Config file d is a folder; give the path of a gulliver\.toml"):
         load_settings()

@@ -54,11 +54,14 @@ def test_fingerprint_ignores_whitespace_and_case():
 
 
 def test_sql_that_cannot_be_tokenized_is_blocked_not_raised():
-    # Postgres normalized text keeps `$1,$2` unspaced, which sqlglot reads as a dollar quote; an open quote too
-    for sql, dialect in (("SELECT * FROM t WHERE a IN ($1,$2)", "postgres"),
-                         ("SELECT g FROM generate_series($3,$4) g", "postgres"), ("SELECT 'oops AS a", "duckdb")):
-        st = classify(sql, dialect)
-        assert st.kind == "block" and "Could not parse" in st.reason
+    # an open quote cannot be tokenized: blocked with a reason, not an exception
+    st = classify("SELECT 'oops AS a", "duckdb")
+    assert st.kind == "block" and "Could not parse" in st.reason
+    # Postgres normalized text keeps `$1,$2` unspaced. Older sqlglot reads it as a dollar quote (blocked),
+    # sqlglot 30.36+ reads the parameters (a read); either way it must not raise
+    for sql in ("SELECT * FROM t WHERE a IN ($1,$2)", "SELECT g FROM generate_series($3,$4) g"):
+        st = classify(sql, "postgres")
+        assert st.kind == "read" or (st.kind == "block" and "Could not parse" in st.reason)
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "bigquery", "snowflake"])

@@ -54,6 +54,8 @@ An open-source MCP server and CLI that gives AI agents a dress rehearsal for SQL
 > Gulliver does the same with your data: it tries your query in Lilliput first, and only walks into Brobdingnag
 > when it knows what will happen there.
 
+Translations: [Türkçe](docs/translations/README.tr.md) · [Bahasa Indonesia](docs/translations/README.id.md)
+
 ## Why
 
 Agents write SQL that works on a small table and breaks on a big one. They do not know that `events` has
@@ -554,8 +556,23 @@ when a check fails, so it drops into CI or an orchestrator. Row-count history is
 (0-100) of the rows are NULL, and fails above that. `--max-null col=0` is the same as `--not-null col`, and
 an empty table has no rate, so it reports `null_pct: null` and fails instead of reading as 0% null.
 
+`--relationship COL=TABLE.COL` (repeatable; `COL=SCHEMA.TABLE.COL` also works) checks that every value of `COL`
+exists in the other table, for example every `events.user_id` in `users.user_id`:
+
+```bash
+gulliver check events --not-null event_id --relationship user_id=users.user_id
+```
+
+The `relationship` outcome gives the column, `references` and the orphan count as `failing_rows`; the check
+fails when that count is above 0. NULLs are not orphans (add `--not-null` for that), and `--where` narrows only
+the checked table. The other table is read by a `NOT EXISTS` sub-select inside the same single statement, so the
+read-only gate applies to it (a file or table the connection may not read blocks the whole check) and the
+estimate and budget gate cover it: a large referenced table costs a scan of its key column. The correlated
+sub-select is tested on DuckDB; BigQuery and Snowflake may refuse a correlated sub-select inside an aggregate,
+in which case the check returns the engine's error.
+
 Add `--samples N` (1-20; MCP `samples`) to see the most frequent offending values and their row counts for
-failed unique, accepted-values and range checks. A composite key shows every key column; single-column
+failed unique, accepted-values, range and relationship checks. A composite key shows every key column; single-column
 uniqueness ignores NULLs, while composite keys include them. This is off by default: each failed supported
 check adds one scan, separately estimated, budget-gated and recorded in the spend ledger. Passing checks,
 not-null, freshness and row-count checks add no sample query. If a sample query is blocked, needs approval
@@ -837,7 +854,7 @@ gulliver snapshot | drift [--models DIR] [--save]
 gulliver diff --left SQL --right SQL --key k1,k2 [--right-connection NAME] [--columns a,b]
 gulliver translate SQL --to D [--from D] [--check] [-o PATH]
 gulliver incremental SQL [--time-column C] [--unique-key K] [--period 1d] [--lookback 1] [--no-savings]   lookback must be at least 0
-gulliver check TARGET [--where W] [--unique K] [--not-null C] [--max-null C=PCT] [--accepted C=a|b] [--range C=min:max] [--fresh C=24h] [--min-rows N] [--max-change PCT] [--samples 0-20]
+gulliver check TARGET [--where W] [--unique K] [--not-null C] [--max-null C=PCT] [--accepted C=a|b] [--range C=min:max] [--fresh C=24h] [--relationship C=TABLE.C] [--min-rows N] [--max-change PCT] [--samples 0-20]
 gulliver top [--source auto|receipts|pg_stat_statements|bigquery_jobs|snowflake_history|csv:FILE|jsonl:FILE]
              [--file PATH] [--days 7] [--limit 20] [--analyze 10] [--rank-by auto|cost|runtime|bytes|calls] [-o PATH]
 gulliver review [--models DIR] [--base REF] [--head REF] | [--manifest-base FILE --manifest-head FILE]
@@ -864,7 +881,10 @@ Exit codes: `0` ok, `1` error, `2` blocked (also: a lint finding at `--fail-on`,
 `fix --check`, a review that says do not merge), `3` needs rehearsal or approval, `4` a check failed (data
 checks, `selftest`, `audit verify`).
 
-SQL can be an argument, `-f file.sql`, or `-` for stdin. Global flags: `--dsn`, `--config`, `-c NAME`,
+SQL can be an argument, `-f file.sql`, or `-` for stdin. For `translate`, `preflight`, `rehearse`, `run`,
+and `incremental`, pass a SQL file with `-f`.
+
+Global flags: `--dsn`, `--config`, `-c NAME`,
 `--agent NAME`, `--json`.
 
 ## FAQ

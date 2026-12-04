@@ -82,6 +82,14 @@ def table_name(table: exp.Table) -> str:
     return ".".join(parts).lower()
 
 
+class ModelEncodingError(ValueError):
+    """A model file that is not UTF-8: the message names the file and the byte, ``next_step`` says how to fix it."""
+
+    def __init__(self, message: str, next_step: str = "Save the model file as UTF-8, then run the command again."):
+        super().__init__(message)
+        self.next_step = next_step
+
+
 def load_models(models_dir: str | None = None, manifest: str | None = None) -> dict[str, Model]:
     models: dict[str, Model] = {}
     if manifest:
@@ -100,11 +108,21 @@ def load_models(models_dir: str | None = None, manifest: str | None = None) -> d
                                  sources=sources)
     if models_dir:
         root = Path(models_dir)
+        if root.is_file():
+            raise FileNotFoundError(f"{models_dir} is a file, not a folder")
         if not root.is_dir():
             raise FileNotFoundError(f"Models folder not found: {models_dir}")
         for path in sorted(root.rglob("*.sql")):
+            if not path.is_file():  # a folder named like `archive.sql/` is not a model
+                continue
             name = path.stem.lower()
-            sql, refs, sources = render(path.read_text(encoding="utf-8"), name)
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                bad = exc.object[exc.start]
+                raise ModelEncodingError(
+                    f"{path} is not UTF-8 text (byte {bad:#x} at position {exc.start})") from None
+            sql, refs, sources = render(text, name)
             models[name] = Model(name=name, sql=sql, path=str(path.relative_to(root)), refs=refs, sources=sources)
     return models
 
