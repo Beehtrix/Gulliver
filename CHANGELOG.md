@@ -51,6 +51,7 @@
 - `top --days` outside 1-365 says `--days must be between 1 and 365.` and `diff --key ""` gets a `next_step` with the CLI form (`--key order_id`), instead of the generic "Fix the problem above and try again." Thanks to @dianatofficial! (#215, #217)
 
 ### Added
+- Turkish translation of the quick start and the start of "Install the MCP server" in `docs/translations/README.tr.md`, linked from the README. Thanks to @jakalijey! (#159, #276)
 - `check --relationship COL=TABLE.COL` (repeatable; `COL=SCHEMA.TABLE.COL` also works; MCP `relationships`) counts orphan rows, non-NULL values missing from the other table, in the same single gated scan as the other checks. A failure gives `status: fail` and exit 4, `--samples N` lists orphan values, and a table the connection may not read blocks the whole check. Tested on DuckDB. Thanks to @Alkhanizi-hashem! (#109, #282)
 - Lint rule GV020 `null-comparison`: warns on `= NULL`, `<> NULL` and `!= NULL` in either operand order, including joins and CASE expressions. Suggests NULL predicates without an autofix because results change Thanks to @amritkang165! (#129, #137)
 - Lint rule GV019 `having-on-group-column` (info, no autofix): flags a `HAVING` condition that uses only GROUP BY columns, since it filters after the aggregation and could move to `WHERE`. Aggregates, `GROUP BY`-less queries, `ROLLUP`/`CUBE`/`GROUPING SETS`, subqueries and `random()` are not flagged. Thanks to @Ipsita-Mondal-30! (#125, #186)
