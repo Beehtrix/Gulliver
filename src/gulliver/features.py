@@ -13,6 +13,7 @@ from __future__ import annotations
 import difflib
 import json
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from . import checks as checks_mod
@@ -100,6 +101,12 @@ class ModelsNotFoundError(FileNotFoundError):
 def _models(models_dir: str | None, manifest: str | None) -> dict[str, lineage.Model]:
     if not models_dir and not manifest:
         raise ValueError("Give a models folder (--models) or a dbt manifest.json (--manifest).")
+    if models_dir and Path(models_dir).is_file():
+        raise ModelsNotFoundError(
+            f"{models_dir} is a file, not a folder",
+            "Give the folder that holds the .sql models, for example --models models/ "
+            "(or pass --manifest path/to/manifest.json for dbt).",
+        )
     models = lineage.load_models(models_dir, manifest)
     if models_dir and not models:
         raise ModelsNotFoundError(

@@ -108,6 +108,8 @@ def load_models(models_dir: str | None = None, manifest: str | None = None) -> d
                                  sources=sources)
     if models_dir:
         root = Path(models_dir)
+        if root.is_file():
+            raise FileNotFoundError(f"{models_dir} is a file, not a folder")
         if not root.is_dir():
             raise FileNotFoundError(f"Models folder not found: {models_dir}")
         for path in sorted(root.rglob("*.sql")):

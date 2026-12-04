@@ -8,7 +8,7 @@ import pytest
 from gulliver import features, incremental
 from gulliver.cli import main
 from gulliver.config import load_settings
-from gulliver.lineage import render
+from gulliver.lineage import load_models, render
 
 MODELS = {
     "stg_events.sql": "{{ config(materialized='view') }}\nselect event_id, user_id, event_type, amount, ts "
@@ -253,6 +253,33 @@ def test_empty_models_folder_refused_by_drift(tmp_path, state, capsys):
 
     assert main(["drift", "--models", str(empty), "--dsn", str(db)]) == 1
     assert "No .sql files found in models folder" in capsys.readouterr().out
+
+
+def test_models_path_that_is_a_file_is_named_as_a_file(tmp_path, state):
+    model_file = tmp_path / "daily_revenue.sql"
+    model_file.write_text("select 1 as id", encoding="utf-8")
+    db = tmp_path / "drift_file.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("create table t as select 1 as id")
+    con.close()
+    s = load_settings(dsn=str(db))
+
+    for res in (features.impact("m", models_dir=str(model_file)),
+                features.lineage_overview(models_dir=str(model_file)),
+                features.drift(s, models_dir=str(model_file))):
+        assert res["status"] == "error"
+        assert res["error"] == f"{model_file} is a file, not a folder"
+        assert res["next_step"] == ("Give the folder that holds the .sql models, for example --models models/ "
+                                    "(or pass --manifest path/to/manifest.json for dbt).")
+    with pytest.raises(FileNotFoundError, match="is a file, not a folder"):
+        load_models(str(model_file))
+
+    missing = tmp_path / "missing"
+    for res in (features.impact("m", models_dir=str(missing)),
+                features.lineage_overview(models_dir=str(missing)),
+                features.drift(s, models_dir=str(missing))):
+        assert res["status"] == "error"
+        assert res["error"] == f"Models folder not found: {missing}"
 
 
 # -- translate ---------------------------------------------------------------------------------------
